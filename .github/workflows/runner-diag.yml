@@ -1,0 +1,21 @@
+name: macos-builder-diagnostics
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: macos-26-intel
+    steps:
+      - name: Report hardware and free disk
+        run: |
+          sw_vers
+          uname -m
+          sysctl -n hw.memsize
+          sysctl -n hw.logicalcpu
+          sysctl -n hw.physicalcpu
+          df -h /
+          df -h "$RUNNER_TEMP"
+          command -v zstd || true
+          command -v ipsw || true
+          command -v aea || true
