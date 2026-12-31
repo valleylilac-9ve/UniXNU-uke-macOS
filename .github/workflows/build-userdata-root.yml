@@ -111,3 +111,31 @@ jobs:
             package/userdata-root.img.zst.part-*
           if-no-files-found: error
           retention-days: 3
+
+      - name: Build the 192 GiB APFS Data seed
+        working-directory: UniXNU
+        shell: bash
+        run: |
+          set -euo pipefail
+          os_image=$(find out/ipsw -type f -name '141-22233-021.dmg' | head -n 1)
+          test -s "$os_image"
+          echo "OS image: $os_image"
+          mkdir -p build/macos-data-seed
+          sudo python3 scripts/make-macos-data-seed.py "$os_image" build/macos-data-seed/data.dbr \
+            --gib 192 \
+            --volume-uuid BB2462E2-040E-4F82-9C69-CACB7A872551
+          test -s build/macos-data-seed/data.dbr
+          shasum -a 256 build/macos-data-seed/data.dbr | tee build/macos-data-seed/data.dbr.sha256
+          mkdir -p ../package-seed
+          cp build/macos-data-seed/data.dbr build/macos-data-seed/data.dbr.sha256 ../package-seed/
+          ls -lh ../package-seed
+
+      - name: Upload APFS Data seed
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-macos-data-seed-192g
+          path: |
+            package-seed/data.dbr
+            package-seed/data.dbr.sha256
+          if-no-files-found: error
+          retention-days: 3
