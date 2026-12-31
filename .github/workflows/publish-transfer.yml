@@ -1,0 +1,63 @@
+name: publish-temporary-encrypted-transfer
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful macOS image-build run ID
+        required: true
+        type: string
+      tag:
+        description: Temporary release tag
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download encrypted build outputs inside GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p transfer/root transfer/seed
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n uke-userdata-root-27.3-uke -D transfer/root
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n uke-macos-data-seed-192g -D transfer/seed
+          find transfer -type f -printf '%p %s bytes\n' | sort
+
+      - name: Encrypt transfer files
+        env:
+          TRANSFER_KEY: ${{ secrets.ROOT_TRANSFER_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p encrypted
+          for file in transfer/root/* transfer/seed/*; do
+            test -f "$file" || continue
+            openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
+              -pass env:TRANSFER_KEY -in "$file" \
+              -out "encrypted/$(basename "$file").enc"
+          done
+          cd encrypted
+          sha256sum ./* > SHA256SUMS
+          cat SHA256SUMS
+          ls -lh
+
+      - name: Publish temporary prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Temporary encrypted installer transfer" \
+            --notes "Temporary encrypted transfer for first-install image assembly. Delete after download." \
+            --prerelease
+          gh release upload "$TAG" encrypted/* --repo "$GITHUB_REPOSITORY"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | [.name,.size] | @tsv'
