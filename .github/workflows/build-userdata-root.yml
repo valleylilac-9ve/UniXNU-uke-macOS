@@ -8,9 +8,12 @@ permissions:
 
 jobs:
   userdata:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
+      - name: Require Apple AEA decryption tool
+        run: test -x /usr/bin/aea
+
       - name: Check out the pinned device repository
         uses: actions/checkout@v4
         with:
