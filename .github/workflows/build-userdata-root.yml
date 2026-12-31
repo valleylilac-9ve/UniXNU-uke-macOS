@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   userdata:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 120
     steps:
       - name: Require Apple AEA decryption tool
