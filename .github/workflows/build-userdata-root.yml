@@ -36,7 +36,20 @@ jobs:
           path: UniXNU-sm7675-common
 
       - name: Install macOS image tools
-        run: brew install openssl@3 ipsw zstd
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ipsw-tool"
+          curl -fsSL --retry 3 \
+            -o "$RUNNER_TEMP/ipsw.tar.gz" \
+            https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz
+          tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP/ipsw-tool"
+          ipsw_bin=$(find "$RUNNER_TEMP/ipsw-tool" -type f -name ipsw | head -n 1)
+          test -n "$ipsw_bin"
+          chmod 0755 "$ipsw_bin"
+          sudo install -m 0755 "$ipsw_bin" /usr/local/bin/ipsw
+          /usr/local/bin/ipsw version
+          if ! command -v zstd >/dev/null; then brew install zstd; fi
 
       - name: Prepare the build tree
         working-directory: UniXNU
