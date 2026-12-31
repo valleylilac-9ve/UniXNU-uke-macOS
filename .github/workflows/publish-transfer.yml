@@ -11,6 +11,10 @@ on:
         description: Temporary release tag
         required: true
         type: string
+      artifact:
+        description: Actions artifact to download
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -24,11 +28,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id }}
+          ARTIFACT: ${{ inputs.artifact }}
         run: |
           set -euo pipefail
-          mkdir -p transfer/root transfer/seed
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n uke-userdata-root-27.3-uke -D transfer/root
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n uke-macos-data-seed-192g -D transfer/seed
+          mkdir -p transfer
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D transfer
           find transfer -type f -printf '%p %s bytes\n' | sort
 
       - name: Encrypt transfer files
@@ -37,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p encrypted
-          for file in transfer/root/* transfer/seed/*; do
+          for file in transfer/*; do
             test -f "$file" || continue
             openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
               -pass env:TRANSFER_KEY -in "$file" \
@@ -54,10 +58,12 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --title "Temporary encrypted installer transfer" \
-            --notes "Temporary encrypted transfer for first-install image assembly. Delete after download." \
-            --prerelease
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "Temporary encrypted installer transfer" \
+              --notes "Temporary encrypted transfer for first-install image assembly. Delete after download." \
+              --prerelease
+          fi
           gh release upload "$TAG" encrypted/* --repo "$GITHUB_REPOSITORY"
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
             --jq '.assets[] | [.name,.size] | @tsv'
