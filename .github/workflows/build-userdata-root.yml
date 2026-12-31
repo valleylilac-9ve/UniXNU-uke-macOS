@@ -1,0 +1,113 @@
+name: build-uke-first-install-userdata
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  userdata:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - name: Check out the pinned device repository
+        uses: actions/checkout@v4
+        with:
+          ref: 03813f473aebc099df61a1db96d9369e52e2bf0e
+          path: UniXNU-uke
+
+      - name: Check out the pinned UniXNU core
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: daafee36c6f16d3d0734cf403170e074755ea6cb
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out the pinned SM7675 layer
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/UniXNU-sm7675-common
+          ref: e5c8d35c32381613e72d37b5dfdc3d65c923b39e
+          path: UniXNU-sm7675-common
+
+      - name: Install macOS image tools
+        run: brew install openssl@3 ipsw zstd
+
+      - name: Prepare the build tree
+        working-directory: UniXNU
+        run: ./unixnu tree --os macos-27.3-uke -D ../UniXNU-uke
+
+      - name: Decrypt the three APFS windows
+        working-directory: UniXNU
+        continue-on-error: true
+        run: ./unixnu build userdata --os macos-27.3-uke -D ../UniXNU-uke
+
+      - name: Compute the three root block hash tables
+        working-directory: UniXNU
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+
+          windows = {
+              "OS": "141-22233-021.dmg",
+              "SystemOS": "141-22145-021.dmg",
+              "App": "141-22106-021.dmg",
+          }
+          ipsw_root = Path("out/ipsw").resolve()
+          policy_root = Path("../UniXNU-uke/scripts/policies/26C5035r")
+          for name, filename in windows.items():
+              matches = sorted(p for p in ipsw_root.rglob(filename) if p.is_file() and not p.name.endswith(".partial"))
+              if len(matches) != 1:
+                  raise SystemExit(f"{name}: expected one {filename} below {ipsw_root}, found {matches}")
+              image = matches[0]
+              dest = policy_root / name / "hashes.bin"
+              blocks = 0
+              with image.open("rb") as src, dest.open("wb") as dst:
+                  while True:
+                      block = src.read(4096)
+                      if not block:
+                          break
+                      if len(block) != 4096:
+                          raise SystemExit(f"{image}: short final block ({len(block)} bytes)")
+                      dst.write(hashlib.sha256(block).digest())
+                      blocks += 1
+              print(f"{name}: {blocks} blocks, {dest.stat().st_size} bytes, sha256 {hashlib.sha256(dest.read_bytes()).hexdigest()}", flush=True)
+          PY
+
+      - name: Refresh the tree with the hash tables
+        working-directory: UniXNU
+        run: ./unixnu tree --os macos-27.3-uke -D ../UniXNU-uke
+
+      - name: Build userdata-root.img
+        working-directory: UniXNU
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./unixnu build userdata --os macos-27.3-uke -D ../UniXNU-uke
+          root=out/uke/macos-27.3-uke/uke-macos/userdata/userdata-root.img
+          test -s "$root"
+          out=../package
+          mkdir -p "$out"
+          shasum -a 256 "$root" | tee "$out/userdata-root.img.sha256"
+          cp "$root.json" "$out/userdata-root.json"
+          zstd -T0 -3 --long=27 -c "$root" > "$out/userdata-root.img.zst"
+          split -b 1500m -d -a 3 "$out/userdata-root.img.zst" "$out/userdata-root.img.zst.part-"
+          rm "$out/userdata-root.img.zst"
+          ls -lh "$out"
+          for part in "$out"/userdata-root.img.zst.part-*; do shasum -a 256 "$part"; done
+
+      - name: Upload compressed root image parts
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-userdata-root-27.3-uke
+          path: |
+            package/userdata-root.img.sha256
+            package/userdata-root.json
+            package/userdata-root.img.zst.part-*
+          if-no-files-found: error
+          retention-days: 3
