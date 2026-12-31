@@ -1,0 +1,110 @@
+name: export-uke-apfs-to-release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  export:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: OS
+            filename: 141-22233-021.dmg
+          - component: Cryptex1,SystemOS
+            filename: 141-22145-021.dmg
+          - component: Cryptex1,AppOS
+            filename: 141-22106-021.dmg
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      COMPONENT: ${{ matrix.component }}
+      FILENAME: ${{ matrix.filename }}
+      RELEASE_TAG: tmp-uke-install-20261231
+    steps:
+      - name: Check out the pinned device repository
+        uses: actions/checkout@v4
+        with:
+          ref: 03813f473aebc099df61a1db96d9369e52e2bf0e
+          path: UniXNU-uke
+
+      - name: Check out the pinned UniXNU core
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: daafee36c6f16d3d0734cf403170e074755ea6cb
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out the pinned SM7675 layer
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/UniXNU-sm7675-common
+          ref: e5c8d35c32381613e72d37b5dfdc3d65c923b39e
+          path: UniXNU-sm7675-common
+
+      - name: Install prebuilt ipsw tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ipsw-tool"
+          curl -fsSL --retry 3 \
+            -o "$RUNNER_TEMP/ipsw.tar.gz" \
+            https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz
+          tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP/ipsw-tool"
+          ipsw_bin=$(find "$RUNNER_TEMP/ipsw-tool" -type f -name ipsw | head -n 1)
+          test -n "$ipsw_bin"
+          chmod 0755 "$ipsw_bin"
+          sudo install -m 0755 "$ipsw_bin" /usr/local/bin/ipsw
+          /usr/local/bin/ipsw version
+
+      - name: Fetch source metadata
+        working-directory: UniXNU
+        run: ./unixnu fetch --os macos-27.3-uke -D ../UniXNU-uke
+
+      - name: Decrypt one APFS image
+        id: image
+        working-directory: UniXNU
+        shell: bash
+        run: |
+          set -euo pipefail
+          member=$(./unixnu ipsw fetch "$COMPONENT" -D ../UniXNU-uke | tail -n 1)
+          test -f "$member"
+          plain="$member"
+          if [[ "$member" == *.aea ]]; then
+            plain=$(PYTHONPATH=scripts python3 -c 'import pathlib,sys; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(pathlib.Path(sys.argv[1])))' "$member" | tail -n 1)
+          fi
+          test -s "$plain"
+          echo "raw=$plain" >> "$GITHUB_OUTPUT"
+          echo "raw bytes: $(stat -f %z "$plain")"
+          shasum -a 256 "$plain"
+
+      - name: Compress and encrypt parts
+        working-directory: UniXNU
+        shell: bash
+        env:
+          TRANSFER_KEY: ${{ secrets.ROOT_TRANSFER_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/encrypted"
+          zstd -T2 -3 --long=27 -c "${{ steps.image.outputs.raw }}" | \
+            split -b 1400m -d -a 3 - "$RUNNER_TEMP/encrypted/$FILENAME.zst.part-"
+          for part in "$RUNNER_TEMP/encrypted/$FILENAME.zst.part-"*; do
+            openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
+              -pass env:TRANSFER_KEY -in "$part" -out "$part.enc"
+            rm "$part"
+          done
+          ls -lh "$RUNNER_TEMP/encrypted"
+
+      - name: Upload encrypted parts to temporary release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/encrypted/"* --clobber
+          echo "uploaded $FILENAME parts"
